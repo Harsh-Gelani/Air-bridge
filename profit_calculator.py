@@ -41,7 +41,6 @@ def main():
     print(f"Analyzing {len(df)} valid products...")
 
     # 3. Merge supplier cost into the Flipkart data
-    # Each Flipkart row has a 'supplier_name' column linking back to the supplier
     # Calculate: supplier_cost = original_price + 5 (packing) + 1 (label) + 2 (transport)
     supplier_cost_map = {}
     for _, row in supplier_df.iterrows():
@@ -59,59 +58,97 @@ def main():
         print("No products could be matched with supplier costs.")
         sys.exit(0)
 
-    print(f"{len(df)} products matched with supplier costs.")
-
     # 4. Apply Margin Calculations
     # Estimated_Shipping: 75
     df['Estimated_Shipping'] = 75.0
 
-    # Flipkart_Commission: 10% of selling price
-    df['Flipkart_Commission'] = df[price_col] * 0
+    # Flipkart_Commission: User requested 0
+    df['Flipkart_Commission'] = 0.0
 
     # Fixed_Fee: 15 if price < 300, else 30
     df['Fixed_Fee'] = df[price_col].apply(lambda x: 15.0 if x < 300 else 30.0)
 
-    # GST_on_Fees: 18% of (Estimated_Shipping + Flipkart_Commission + Fixed_Fee)
+    # GST_on_Fees: 18% of (Shipping + Commission + Fixed_Fee)
     df['GST_on_Fees'] = (df['Estimated_Shipping'] + df['Flipkart_Commission'] + df['Fixed_Fee']) * 0.18
 
-    # Total_Deductions: Estimated_Shipping + Flipkart_Commission + Fixed_Fee + GST_on_Fees
-    df['Total_Deductions'] = df['Estimated_Shipping'] + df['Fixed_Fee'] + df['GST_on_Fees']
+    # Product_GST: 18% GST included in selling price (Standard Indian E-commerce tax)
+    # Calculation: (SellingPrice * 18) / 118
+    df['Product_GST'] = (df[price_col] * 18) / 118
+
+    # Total_Deductions: Full sum of all fees + Product GST
+    df['Total_Deductions'] = df['Estimated_Shipping'] + df['Flipkart_Commission'] + df['Fixed_Fee'] + df['GST_on_Fees'] + df['Product_GST']
 
     # Net_Profit: selling_price - Total_Deductions - supplier_cost
     df['Net_Profit'] = df[price_col] - df['Total_Deductions'] - df['supplier_cost']
 
     # 5. Filter the results to find winners
+    # Using consistent thresholds
+    min_profit = 35
+    min_rating = 3.5
+    min_reviews = 100
+
     final_mask = (
-        (df[rating_col] >= 3.5) & 
-        (df[reviews_col] >= 100) & 
-        (df['Net_Profit'] >= 35)
+        (df[rating_col] >= min_rating) & 
+        (df[reviews_col] >= min_reviews) & 
+        (df['Net_Profit'] >= min_profit)
     )
     
     winners_df = df[final_mask].copy()
 
     if winners_df.empty:
-        print("\nNo products met the minimum winners criteria (Rating >= 4.0, Reviews >= 100, Net Profit >= ₹70).")
-        print("Try adjusting the thresholds or scraping more products.")
+        print(f"\nNo products met the minimum winners criteria (Rating >= {min_rating}, Reviews >= {min_reviews}, Net Profit >= ₹{min_profit}).")
+        # Even if no winners, we still save the complete data
+    
+    # --- SAVE OUTPUTS ---
+    import os
+    from datetime import datetime
+    
+    # 1. Ensure output folder exists
+    if not os.path.exists('output'):
+        os.makedirs('output')
+    
+    # 2. Generate timestamp
+    timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    
+    # Round decimals for cleaner output
+    df['Net_Profit'] = df['Net_Profit'].round(2)
+    winners_df['Net_Profit'] = winners_df['Net_Profit'].round(2)
+    
+    # 3. Export COMPLETE data (All matched results)
+    user_requested_cols = [
+        'supplier_name', 'title', 'url', price_col, 
+        rating_col, 'total_ratings', reviews_col, 'Net_Profit'
+    ]
+    final_cols = [c for c in user_requested_cols if c in df.columns]
+    
+    complete_df = df[final_cols].sort_values(by='Net_Profit', ascending=False)
+    # Root file for complete data
+    complete_df.to_csv('full_scraped_data.csv', index=False)
+    # Timestamped copy
+    complete_df.to_csv(f'output/full_report_{timestamp}.csv', index=False)
+    
+    # 4. Export FILTERED data (Eligible Winners)
+    # We save this to 'supplier_products.csv' as requested by the user, and a timestamped copy
+    winners_df[final_cols].to_csv('supplier_products.csv', index=False)
+    winners_df[final_cols].to_csv(f'output/eligible_results_{timestamp}.csv', index=False)
+    
+    # Also save the detailed winners file
+    winners_df.to_csv('verified_holiday_wholesale_winners.csv', index=False)
+    
+    print(f"\n✅ FULL DATA saved to: full_scraped_data.csv")
+    print(f"📁 Timestamped copy: output/full_report_{timestamp}.csv")
+    
+    print(f"\n✅ ELIGIBLE RESULTS saved to: supplier_products.csv")
+    print(f"📁 Timestamped copy: output/eligible_results_{timestamp}.csv")
+    
+    if winners_df.empty:
+        print("\n⚠️ Note: No products met the eligibility criteria (Profit/Rating/Reviews). The eligible files are empty but saved.")
     else:
-        # 6. Sort by Net_Profit descending
-        winners_df = winners_df.sort_values(by='Net_Profit', ascending=False)
-        
-        # Round decimals for cleaner output
-        winners_df['Net_Profit'] = winners_df['Net_Profit'].round(2)
-        winners_df['Total_Deductions'] = winners_df['Total_Deductions'].round(2)
-        winners_df['supplier_cost'] = winners_df['supplier_cost'].round(2)
-
-        # 7. Export to CSV
-        output_file = 'verified_holiday_wholesale_winners.csv'
-        winners_df.to_csv(output_file, index=False)
-        print(f"\nSuccess! Found {len(winners_df)} winning products.")
-        print(f"Exported data to {output_file}\n")
-        
-        print("--- Top 5 Winners Preview ---")
+        print(f"\n🏆 Found {len(winners_df)} winning products!")
+        print("\n--- Top Winners Preview ---")
         preview_columns = ['title', 'supplier_name', 'supplier_cost', price_col, 'Net_Profit', rating_col, reviews_col]
-        # Only use columns that exist
         preview_columns = [c for c in preview_columns if c in winners_df.columns]
-        print(winners_df[preview_columns].head(5).to_string(index=False))
+        print(winners_df[preview_columns].head(10).to_string(index=False))
     
     print("\n" + "=" * 60)
     print("  STEP 3 COMPLETE!")
